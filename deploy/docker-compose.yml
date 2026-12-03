@@ -1,0 +1,136 @@
+# tesla-logger with automatic HTTPS (Caddy + Let's Encrypt), Postgres and daily backups.
+#
+#   ./install.sh            # first time: writes .env, then starts everything
+#   docker compose pull && docker compose up -d   # update
+#
+# Requirements: a public DNS name (TESLA_DOMAIN) pointing at this host, and ports
+# 80 and 443 reachable from the internet (Let's Encrypt and Tesla's servers both
+# need them). Optional Fleet Telemetry: `docker compose --profile telemetry up -d`.
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+
+services:
+  caddy:
+    <<: *hardening
+    image: caddy:2
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      TESLA_DOMAIN: ${TESLA_DOMAIN:?run ./install.sh or set TESLA_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - tesla-logger
+
+  tesla-logger:
+    <<: *hardening
+    image: ghcr.io/jcollonville/tesla-logger:${TESLA_LOGGER_VERSION:-latest}
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs:
+      - /tmp:size=64m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://tesla_logger:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/tesla_logger
+      TESLA_LISTEN_ADDR: 0.0.0.0:4000
+      # Generated on first start inside the data volume when missing.
+      TESLA_TOKEN_STORE_PATH: /data/tokens.json
+      TESLA_PRIVATE_KEY_PATH: /data/private-key.pem
+      TESLA_DEM_DIR: /data/dem
+      # Only Caddy, on this Compose network, may set X-Forwarded-*.
+      TRUSTED_PROXIES: private
+    volumes:
+      - logger-data:/data
+    healthcheck:
+      test: ["CMD", "tesla-logger", "healthcheck", "--url", "http://127.0.0.1:4000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  postgres:
+    <<: *hardening
+    image: postgres:17
+    environment:
+      POSTGRES_USER: tesla_logger
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: tesla_logger
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tesla_logger -d tesla_logger"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Daily pg_dump plus a copy of the encryption key and the virtual-key private key,
+  # into ./backups (mode 0700). Keep BACKUP_KEEP_DAYS days. Restore: see README.md.
+  backup:
+    <<: *hardening
+    image: postgres:17
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: tesla_logger
+      PGDATABASE: tesla_logger
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_INTERVAL_SECS: ${BACKUP_INTERVAL_SECS:-86400}
+    volumes:
+      - ./backups:/backups
+      - logger-data:/data:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        umask 077
+        while true; do
+          stamp=$$(date -u +%Y%m%dT%H%M%SZ)
+          if pg_dump --format=custom --file=/backups/.tesla_logger-$$stamp.dump; then
+            mv /backups/.tesla_logger-$$stamp.dump /backups/tesla_logger-$$stamp.dump
+            for f in secret.key private-key.pem; do
+              [ -f /data/$$f ] && cp /data/$$f /backups/$$f
+            done
+            find /backups -name 'tesla_logger-*.dump' -mtime +$$BACKUP_KEEP_DAYS -delete
+            echo "backup ok: tesla_logger-$$stamp.dump"
+          else
+            rm -f /backups/.tesla_logger-$$stamp.dump
+            echo "backup FAILED" >&2
+          fi
+          sleep $$BACKUP_INTERVAL_SECS
+        done
+
+  # Fleet Telemetry is mutual TLS: the car connects straight to this port, never
+  # through Caddy. Put the receiver certificate and key in ./certs and set
+  # TELEMETRY_ENABLED=true, TELEMETRY_CERT_PATH=/certs/telemetry.pem and
+  # TELEMETRY_KEY_PATH=/certs/telemetry.key in .env.
+  telemetry-port:
+    profiles: [telemetry]
+    image: alpine/socat
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    ports:
+      - "4443:4443"
+    command: ["TCP-LISTEN:4443,fork,reuseaddr", "TCP:tesla-logger:4443"]
+
+volumes:
+  caddy-data:
+  caddy-config:
+  logger-data:
+  postgres:

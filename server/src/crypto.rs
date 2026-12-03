@@ -202,6 +202,50 @@ impl TokenStore for TokenFile {
     }
 }
 
+/// Creates `path` with `contents`, readable by the owner only. Fails if it already exists.
+pub(crate) fn write_new_secret(path: &std::path::Path, contents: &str) -> Result<(), AppError> {
+    use std::io::Write;
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)
+            .map_err(|err| AppError::message(format!("cannot create {}: {err}", dir.display())))?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|err| AppError::message(format!("cannot create {}: {err}", path.display())))?;
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.write_all(b"\n"))
+        .and_then(|()| file.sync_all())
+        .map_err(|err| AppError::message(format!("cannot write {}: {err}", path.display())))
+}
+
+/// Creates a P-256 private key (SEC1 PEM, mode 0600) at `path` when no file is there.
+/// Returns true when a key was generated. An existing file is never touched.
+pub(crate) fn ensure_private_key(path: &Path) -> Result<bool, AppError> {
+    if path.exists() {
+        return Ok(false);
+    }
+    let mut bytes = [0_u8; 32];
+    let secret = loop {
+        getrandom::getrandom(&mut bytes).map_err(|_| AppError::message("entropy source failed"))?;
+        if let Ok(key) = SecretKey::from_slice(&bytes) {
+            bytes.zeroize();
+            break key;
+        }
+    };
+    let pem = secret
+        .to_sec1_pem(LineEnding::LF)
+        .map_err(|_| AppError::message("could not encode the P-256 private key"))?;
+    write_new_secret(path, pem.trim_end())?;
+    Ok(true)
+}
+
 pub(crate) fn public_key_pem(private_pem: &str) -> Result<String, AppError> {
     let secret = if private_pem.contains("BEGIN EC PRIVATE KEY") {
         SecretKey::from_sec1_pem(private_pem)
@@ -538,5 +582,22 @@ mod tests {
         store.clear().await.unwrap();
         assert!(store.load().await.unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_private_key_is_generated_and_an_existing_one_is_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "tesla-logger-pk-{}-{}",
+            std::process::id(),
+            super::random_token().unwrap()
+        ));
+        let path = dir.join("private-key.pem");
+        assert!(super::ensure_private_key(&path).unwrap());
+        let pem = std::fs::read_to_string(&path).unwrap();
+        assert!(pem.starts_with("-----BEGIN EC PRIVATE KEY-----"));
+        assert!(public_key_pem(&pem).unwrap().contains("BEGIN PUBLIC KEY"));
+        assert!(!super::ensure_private_key(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), pem);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

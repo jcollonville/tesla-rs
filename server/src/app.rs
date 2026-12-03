@@ -173,6 +173,12 @@ pub(crate) async fn serve(logs: LogBuffer) -> Result<(), AppError> {
 }
 
 pub(crate) async fn build(config: Config, logs: LogBuffer) -> Result<AppState, AppError> {
+    if crate::crypto::ensure_private_key(&config.private_key_path)? {
+        tracing::warn!(
+            path = %config.private_key_path.display(),
+            "generated the Tesla virtual-key private key; back this file up: pairing a new key means re-adding it to every car"
+        );
+    }
     let public_key_pem = read_public_key(&config.private_key_path)?;
     if config.token_encryption_key.is_none() {
         tracing::warn!("no encryption key; Fleet tokens are stored in plaintext");

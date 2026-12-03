@@ -203,7 +203,10 @@ impl Config {
             None => format!("https://{domain}"),
         };
         validate_public_base(&public_base_url)?;
-        let token_store_path = PathBuf::from(required(map, "TESLA_TOKEN_STORE_PATH")?);
+        // Relative defaults land in the working directory: `/data` in the Docker image.
+        let token_store_path = PathBuf::from(
+            optional(map, "TESLA_TOKEN_STORE_PATH").unwrap_or_else(|| "tokens.json".to_owned()),
+        );
         for key in retired_keys(map) {
             tracing::warn!(key, "ignored: the Owner API stream was removed");
         }
@@ -313,7 +316,10 @@ impl Config {
             region,
             client_id: required(map, "TESLA_CLIENT_ID")?,
             client_secret: SecretString::from(required(map, "TESLA_CLIENT_SECRET")?),
-            private_key_path: PathBuf::from(required(map, "TESLA_PRIVATE_KEY_PATH")?),
+            private_key_path: PathBuf::from(
+                optional(map, "TESLA_PRIVATE_KEY_PATH")
+                    .unwrap_or_else(|| "private-key.pem".to_owned()),
+            ),
             token_store_path,
             token_encryption_key: optional(map, "TESLA_TOKEN_ENCRYPTION_KEY"),
             ui_password: SecretString::from(required(map, "TESLA_LOGGER_UI_PASSWORD")?),
@@ -471,7 +477,7 @@ impl Config {
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 let key = crate::crypto::generate_key_hex()?;
-                write_new_secret(&path, &key)?;
+                crate::crypto::write_new_secret(&path, &key)?;
                 self.token_encryption_key = Some(key);
                 Ok("generated")
             }
@@ -734,29 +740,6 @@ fn unquote(value: &str) -> String {
         }
     }
     value.to_owned()
-}
-
-/// Creates `path` with `contents`, readable by the owner only. Fails if it already exists.
-fn write_new_secret(path: &std::path::Path, contents: &str) -> Result<(), AppError> {
-    use std::io::Write;
-    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)
-            .map_err(|err| AppError::message(format!("cannot create {}: {err}", dir.display())))?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .map_err(|err| AppError::message(format!("cannot create {}: {err}", path.display())))?;
-    file.write_all(contents.as_bytes())
-        .and_then(|()| file.write_all(b"\n"))
-        .and_then(|()| file.sync_all())
-        .map_err(|err| AppError::message(format!("cannot write {}: {err}", path.display())))
 }
 
 fn required(map: &BTreeMap<String, String>, key: &'static str) -> Result<String, AppError> {

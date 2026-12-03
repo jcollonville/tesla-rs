@@ -4,6 +4,12 @@ Unofficial Rust libraries for Tesla's [Fleet API](https://developer.tesla.com/do
 
 The library crates are written to be reused by other programs. They do not depend on the logger. The example binaries call those crates and read the process environment. `tesla-logger` (`server/`) is a separate program: it stores drives, charges, and vehicle state in Postgres, polls the Fleet API, and can optionally receive Fleet Telemetry, and publish MQTT.
 
+## Install (self-hosting)
+
+To run the logger, you do not need Rust: see [`deploy/`](deploy/README.md). One script
+sets up tesla-logger, Postgres, automatic HTTPS and daily backups on any Docker host
+(amd64 or arm64).
+
 ## Crates
 
 | Path | Crate | Status | License |
@@ -213,14 +219,14 @@ Required:
 | `TESLA_FLEET_AUDIENCE` | Fleet API base URL. One of `https://fleet-api.prd.na.vn.cloud.tesla.com`, `https://fleet-api.prd.eu.vn.cloud.tesla.com`, `https://fleet-api.prd.cn.vn.cloud.tesla.cn`. A trailing slash is accepted. This chooses the region |
 | `TESLA_DOMAIN` | Bare hostname used in the Fleet redirect. No scheme, path, or spaces. `https://<TESLA_DOMAIN>/auth/callback` must be registered on the application |
 | `DATABASE_URL` | Postgres URL the process can open |
-| `TESLA_PRIVATE_KEY_PATH` | P-256 PEM, SEC1 (`BEGIN EC PRIVATE KEY`) or unencrypted PKCS#8 (`BEGIN PRIVATE KEY`). The public key is derived from this file |
-| `TESLA_TOKEN_STORE_PATH` | Fleet OAuth token file. Mode `0600` on Unix. The file contains secrets |
 | `TESLA_LOGGER_UI_PASSWORD` | Password for the status UI. This is not the Tesla account password |
 
 Optional:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `TESLA_PRIVATE_KEY_PATH` | `private-key.pem` | P-256 PEM, SEC1 (`BEGIN EC PRIVATE KEY`) or unencrypted PKCS#8 (`BEGIN PRIVATE KEY`). The public key is derived from this file. When the file does not exist, a new key is generated there (mode `0600`) |
+| `TESLA_TOKEN_STORE_PATH` | `tokens.json` | Legacy Fleet OAuth token file, imported into the database once. Its folder also holds the generated `secret.key` and `car-renders` |
 | `TESLA_PUBLIC_BASE_URL` | `https://<TESLA_DOMAIN>` | `https://` origin, or `http://` on `localhost`, `127.0.0.1`, or `::1`. The UI session cookie is marked `Secure` when this starts with `https://` |
 | `TESLA_LISTEN_ADDR` | `0.0.0.0:4000` | HTTP listen socket |
 | `TESLA_TOKEN_ENCRYPTION_KEY` | generated | Encrypts Fleet tokens and authenticator secrets with AES-256-GCM. 64 hex characters are the raw key; any other value is derived with Argon2id. When unset, the logger reads `secret.key` next to `TESLA_TOKEN_STORE_PATH`, or creates it (mode `0600`) on first start. Back that file up with the database: without it the stored tokens cannot be read. Tokens stored in plaintext by older builds are encrypted at their next refresh |

@@ -1,0 +1,6 @@
+# HTTPS front end for tesla-logger. Caddy obtains and renews the certificate.
+{$TESLA_DOMAIN} {
+	encode zstd gzip
+	# No access log: the WebSocket may carry a read:live token in its query string.
+	reverse_proxy tesla-logger:4000
+}
