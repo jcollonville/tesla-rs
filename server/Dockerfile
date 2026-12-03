@@ -6,7 +6,7 @@
 ARG TAILSA_WEB_IMAGE=scratch
 FROM ${TAILSA_WEB_IMAGE} AS web
 
-FROM rust:1.99.1-bookworm AS build
+FROM rust:1.100.1-bookworm AS build
 WORKDIR /src
 # Reported by /api/v1/info. CI passes the commit sha.
 ARG TESLA_LOGGER_REVISION=unknown
