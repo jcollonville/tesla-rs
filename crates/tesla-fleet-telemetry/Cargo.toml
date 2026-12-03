@@ -58,7 +58,7 @@ prost-build = "0.13"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
-rcgen = "0.13"
+rcgen = "0.14"
 tesla-fleet-api.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync"] }
 
